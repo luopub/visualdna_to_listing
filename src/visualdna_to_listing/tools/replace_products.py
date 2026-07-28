@@ -16,11 +16,11 @@ from PIL import Image
 # 导入ImageClient
 try:
     from .utils import save_image_from_url
-    from .hunyuan_image import HunyuanImageClient as ImageClient
-    # from .lk666_image import Lk666ImageClient as ImageClient
+    # from .hunyuan_image import HunyuanImageClient as ImageClient
+    from .lk666_image import Lk666ImageClient as ImageClient
 except ImportError:
-    from hunyuan_image import HunyuanImageClient as ImageClient
-    # from lk666_image import Lk666ImageClient as ImageClient
+    # from hunyuan_image import HunyuanImageClient as ImageClient
+    from lk666_image import Lk666ImageClient as ImageClient
     from utils import save_image_from_url
 
 def load_json_config(json_path: str) -> Dict[str, Any]:
