@@ -23,6 +23,27 @@ except ImportError:
     from lk666_image import Lk666ImageClient as ImageClient
     from utils import save_image_from_url
 
+
+def beep(failed: bool = False) -> None:
+    """
+    任务结束时发出提示音
+
+    Args:
+        failed: True 时使用错误提示音，False 时使用普通提示音
+    """
+    try:
+        import winsound
+    except ImportError:
+        # 非 Windows 平台：终端响铃
+        print("\a", end="", flush=True)
+        return
+
+    try:
+        winsound.MessageBeep(winsound.MB_ICONHAND if failed else winsound.MB_ICONASTERISK)
+    except Exception:
+        print("\a", end="", flush=True)
+
+
 def load_json_config(json_path: str) -> Dict[str, Any]:
     """
     加载JSON配置文件
@@ -224,14 +245,19 @@ def main():
         print(f"  总计: {len(tasks)}")
         print("=" * 60)
 
+        beep(failed=fail_count > 0)
+
     except FileNotFoundError as e:
         print(f"错误: {e}")
+        beep(failed=True)
         sys.exit(1)
     except json.JSONDecodeError as e:
         print(f"错误: JSON文件解析失败 - {e}")
+        beep(failed=True)
         sys.exit(1)
     except Exception as e:
         print(f"错误: {e}")
+        beep(failed=True)
         sys.exit(1)
 
 

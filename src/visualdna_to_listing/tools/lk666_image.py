@@ -27,6 +27,8 @@ except ImportError:
 
 # Configuration loaded from environment variables
 LK666_API_KEY = os.environ.get("LK666_API_KEY", "")
+# DEFAULT_MODEL = "gpt-image-2"
+DEFAULT_MODEL = "tt-image-2.6"
 
 
 @dataclass
@@ -113,7 +115,7 @@ class Lk666ImageClient:
         size: str = "auto",
         images: Optional[List[str]] = None,
         quality: str = "auto",
-        model: str = "gpt-image-2",
+        model: str = DEFAULT_MODEL,
         n: int = 1,
         notify_url: Optional[str] = None,
         **kwargs
@@ -247,7 +249,7 @@ class Lk666ImageClient:
         resolution: str = "auto",
         images: Optional[List[str]] = None,
         quality: str = "auto",
-        model: str = "gpt-image-2",
+        model: str = DEFAULT_MODEL,
         n: int = 1,
         notify_url: Optional[str] = None,
         poll_interval: int = 5,
@@ -329,7 +331,7 @@ class Lk666ImageClient:
         size: str = "auto",
         images: Optional[List[str]] = None,
         quality: str = "auto",
-        model: str = "gpt-image-2",
+        model: str = DEFAULT_MODEL,
         n: int = 1,
         notify_url: Optional[str] = None,
         poll_interval: int = 5,
