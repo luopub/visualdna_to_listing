@@ -58,10 +58,16 @@ _VSCODE_PROCESS_NAMES = ("code.exe", "code - insiders.exe", "cursor.exe")
 
 
 def is_running_in_vscode() -> bool:
-    """判断当前脚本是否运行在 VSCode 的集成终端中。"""
+    """判断当前脚本是否运行在 VSCode 的集成终端中。
+
+    仅凭环境变量不够可靠（可能从其他终端继承到过期的 VSCODE_PID），
+    因此设置环境变量时还要求进程祖先链中确实存在 VSCode 进程。
+    """
     if os.environ.get("TERM_PROGRAM", "").lower() in ("vscode", "cursor"):
         return True
-    return any(os.environ.get(key) for key in ("VSCODE_PID", "VSCODE_IPC_HOOK_CLI"))
+    if not any(os.environ.get(key) for key in ("VSCODE_PID", "VSCODE_IPC_HOOK_CLI")):
+        return False
+    return bool(_vscode_process_ids())
 
 
 def _snapshot_processes() -> Dict[int, Tuple[int, str]]:

@@ -25,9 +25,9 @@ except ImportError:
 
 # 导入 VSCode 任务栏提示
 try:
-    from .vscode_anim import _VSCodeTaskbarIndicator
+    from .vscode_anim import _VSCodeTaskbarIndicator, is_running_in_vscode
 except ImportError:
-    from vscode_anim import _VSCodeTaskbarIndicator
+    from vscode_anim import _VSCodeTaskbarIndicator, is_running_in_vscode
 
 
 def beep(failed: bool = False) -> None:
@@ -226,8 +226,11 @@ def main():
             print("错误: 第一个任务未指定输出文件")
             sys.exit(1)
 
-        # 开始处理前，闪烁任务栏图标提示用户（不在 VSCode 中运行时自动跳过）
-        flasher.start()
+        # 开始处理前，仅在 VSCode 集成终端中运行时才显示任务栏动画
+        if is_running_in_vscode():
+            flasher.start()
+        else:
+            print("\n未检测到 VSCode 运行环境，跳过任务栏动画提示")
 
         # 初始化ImageClient
         print("\n初始化混元生图客户端...")
