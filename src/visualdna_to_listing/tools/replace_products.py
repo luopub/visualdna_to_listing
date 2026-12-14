@@ -4,12 +4,11 @@
 """
 
 import json
-import os
 import re
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict
 import urllib.request
 
 from PIL import Image
@@ -23,6 +22,12 @@ except ImportError:
     # from hunyuan_image import HunyuanImageClient as ImageClient
     from lk666_image import Lk666ImageClient as ImageClient
     from utils import save_image_from_url
+
+# 导入 VSCode 任务栏提示
+try:
+    from .vscode_anim import _VSCodeTaskbarIndicator
+except ImportError:
+    from vscode_anim import _VSCodeTaskbarIndicator
 
 
 def beep(failed: bool = False) -> None:
@@ -43,213 +48,6 @@ def beep(failed: bool = False) -> None:
         winsound.MessageBeep(winsound.MB_ICONHAND if failed else winsound.MB_ICONASTERISK)
     except Exception:
         print("\a", end="", flush=True)
-
-
-# ---------------------------------------------------------------------------
-# VSCode 任务栏提示：在 VSCode 中运行时让任务栏图标持续闪烁，任务结束后恢复
-# ---------------------------------------------------------------------------
-
-_FLASHW_STOP = 0x00000000        # 停止闪烁，恢复任务栏原始状态
-_FLASHW_CAPTION = 0x00000001     # 闪烁标题栏
-_FLASHW_TRAY = 0x00000002        # 闪烁任务栏图标
-_FLASHW_ALL = _FLASHW_CAPTION | _FLASHW_TRAY
-_FLASHW_TIMERNOFG = 0x0000000C   # 窗口不在前台时持续闪烁
-
-_VSCODE_PROCESS_NAMES = ("code.exe", "code - insiders.exe", "cursor.exe")
-
-
-def is_running_in_vscode() -> bool:
-    """判断当前脚本是否运行在 VSCode 的集成终端中。"""
-    if os.environ.get("TERM_PROGRAM", "").lower() in ("vscode", "cursor"):
-        return True
-    return any(os.environ.get(key) for key in ("VSCODE_PID", "VSCODE_IPC_HOOK_CLI"))
-
-
-def _snapshot_processes() -> Dict[int, Tuple[int, str]]:
-    """
-    获取进程快照
-
-    Returns:
-        {pid: (父进程 pid, 可执行文件名)}，获取失败时返回空字典
-    """
-    if sys.platform != "win32":
-        return {}
-
-    import ctypes
-    from ctypes import wintypes
-
-    class PROCESSENTRY32W(ctypes.Structure):
-        _fields_ = [
-            ("dwSize", wintypes.DWORD),
-            ("cntUsage", wintypes.DWORD),
-            ("th32ProcessID", wintypes.DWORD),
-            ("th32DefaultHeapID", ctypes.c_void_p),
-            ("th32ModuleID", wintypes.DWORD),
-            ("cntThreads", wintypes.DWORD),
-            ("th32ParentProcessID", wintypes.DWORD),
-            ("pcPriClassBase", ctypes.c_long),
-            ("dwFlags", wintypes.DWORD),
-            ("szExeFile", wintypes.WCHAR * 260),
-        ]
-
-    TH32CS_SNAPPROCESS = 0x00000002
-    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
-    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-
-    processes: Dict[int, Tuple[int, str]] = {}
-    snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-    if not snapshot or snapshot == INVALID_HANDLE_VALUE:
-        return {}
-
-    try:
-        entry = PROCESSENTRY32W()
-        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
-        ok = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
-        while ok:
-            processes[int(entry.th32ProcessID)] = (
-                int(entry.th32ParentProcessID),
-                entry.szExeFile,
-            )
-            ok = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
-    finally:
-        kernel32.CloseHandle(snapshot)
-
-    return processes
-
-
-def _vscode_process_ids() -> List[int]:
-    """找出可能的 VSCode 窗口进程 pid（环境变量 VSCODE_PID + 进程祖先链）。"""
-    processes = _snapshot_processes()
-    candidates: List[int] = []
-
-    pid_env = os.environ.get("VSCODE_PID", "").strip()
-    if pid_env.isdigit():
-        candidate = int(pid_env)
-        name = processes.get(candidate, (0, ""))[1].lower()
-        if not processes or name in _VSCODE_PROCESS_NAMES:
-            candidates.append(candidate)
-
-    pid = os.getpid()
-    seen = set()
-    while pid and pid not in seen:
-        seen.add(pid)
-        parent, name = processes.get(pid, (0, ""))
-        if name.lower() in _VSCODE_PROCESS_NAMES and pid not in candidates:
-            candidates.append(pid)
-        pid = parent
-
-    return candidates
-
-
-def _find_vscode_window() -> Optional[int]:
-    """
-    查找 VSCode 主窗口的句柄（HWND）
-
-    Returns:
-        窗口句柄，未找到时返回 None
-    """
-    if sys.platform != "win32":
-        return None
-
-    process_ids = _vscode_process_ids()
-    if not process_ids:
-        return None
-
-    import ctypes
-    from ctypes import wintypes
-
-    user32 = ctypes.windll.user32
-    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-    user32.IsWindowVisible.argtypes = [wintypes.HWND]
-    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-
-    enum_window_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    found: List[int] = []
-
-    def _on_window(hwnd, _lparam):
-        pid = wintypes.DWORD(0)
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if pid.value in process_ids and user32.IsWindowVisible(hwnd):
-            if user32.GetWindowTextLengthW(hwnd) > 0:
-                found.append(hwnd)
-                return False  # 找到主窗口，停止枚举
-        return True
-
-    callback = enum_window_proc(_on_window)
-    user32.EnumWindows(callback, 0)
-    return found[0] if found else None
-
-
-def _flash_window(hwnd: int, flags: int, count: int = 0, timeout_ms: int = 0) -> bool:
-    """调用 FlashWindowEx，让指定窗口的任务栏按钮闪烁或停止闪烁。"""
-    if sys.platform != "win32":
-        return False
-
-    import ctypes
-    from ctypes import wintypes
-
-    class FLASHWINFO(ctypes.Structure):
-        _fields_ = [
-            ("cbSize", wintypes.UINT),
-            ("hwnd", wintypes.HWND),
-            ("dwFlags", wintypes.DWORD),
-            ("uCount", wintypes.UINT),
-            ("dwTimeout", wintypes.DWORD),
-        ]
-
-    info = FLASHWINFO(
-        cbSize=ctypes.sizeof(FLASHWINFO),
-        hwnd=hwnd,
-        dwFlags=flags,
-        uCount=count,
-        dwTimeout=timeout_ms,
-    )
-    try:
-        return bool(ctypes.windll.user32.FlashWindowEx(ctypes.byref(info)))
-    except Exception:
-        return False
-
-
-class _VSCodeTaskbarFlasher:
-    """在 VSCode 中运行期间闪烁任务栏图标，任务结束后恢复正常。"""
-
-    def __init__(self) -> None:
-        self._hwnd: Optional[int] = None
-        self._active = False
-
-    def start(self) -> bool:
-        """开始闪烁；不在 VSCode 中或未找到窗口时静默跳过。"""
-        if self._active or not is_running_in_vscode():
-            return False
-
-        hwnd = _find_vscode_window()
-        if not hwnd:
-            return False
-
-        if not _flash_window(hwnd, _FLASHW_ALL | _FLASHW_TIMERNOFG):
-            return False
-
-        self._hwnd = hwnd
-        self._active = True
-        print("检测到在 VSCode 中运行，任务栏图标将持续闪烁（任务结束后恢复）")
-        return True
-
-    def stop(self) -> None:
-        """停止闪烁，恢复任务栏原状。"""
-        if not self._active or not self._hwnd:
-            return
-
-        _flash_window(self._hwnd, _FLASHW_STOP)
-        self._active = False
-        self._hwnd = None
-        print("任务结束，已恢复 VSCode 任务栏状态")
 
 
 def load_json_config(json_path: str) -> Dict[str, Any]:
@@ -397,6 +195,8 @@ def main():
         print("错误: 未输入文件路径或文件不存在，请提供有效的JSON文件路径")
         sys.exit(1)
 
+    flasher = _VSCodeTaskbarIndicator()
+
     try:
         # 加载配置
         print(f"\n正在加载配置文件: {json_path}")
@@ -426,6 +226,9 @@ def main():
             print("错误: 第一个任务未指定输出文件")
             sys.exit(1)
 
+        # 开始处理前，闪烁任务栏图标提示用户（不在 VSCode 中运行时自动跳过）
+        flasher.start()
+
         # 初始化ImageClient
         print("\n初始化混元生图客户端...")
         client = ImageClient()
@@ -435,6 +238,7 @@ def main():
         fail_count = 0
 
         for i, task in enumerate(tasks):
+            flasher.update(i + 1, len(tasks), task.get("名称", ""))
             if process_replace_task(task, client, i, len(tasks)):
                 success_count += 1
             else:
@@ -467,6 +271,9 @@ def main():
         print(f"错误: {e}")
         beep(failed=True)
         sys.exit(1)
+    finally:
+        # 无论成功、失败还是用户中断，都恢复任务栏状态
+        flasher.stop()
 
 
 if __name__ == "__main__":
