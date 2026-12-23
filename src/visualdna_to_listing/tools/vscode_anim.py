@@ -1,8 +1,8 @@
 """
-VSCode 任务栏动画提示
+终端任务栏动画提示
 
-在 VSCode 集成终端中运行脚本时，让任务栏图标显示进行中动画和当前任务序号角标；
-任务结束后恢复任务栏原状。
+在 VSCode 集成终端、Windows Terminal、cmd / PowerShell（经典 conhost）等终端中
+运行脚本时，让任务栏图标显示进行中动画和当前任务序号角标；任务结束后恢复任务栏原状。
 """
 
 import ctypes
@@ -55,6 +55,20 @@ _IID_ITaskbarList3 = _GUID(
 )
 
 _VSCODE_PROCESS_NAMES = ("code.exe", "code - insiders.exe", "cursor.exe")
+# 常见终端宿主进程（Windows Terminal / cmd / PowerShell / mintty / ConEmu 等）
+_TERMINAL_PROCESS_NAMES = (
+    "windowsterminal.exe",
+    "wt.exe",
+    "openconsole.exe",
+    "conhost.exe",
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "mintty.exe",
+    "conemu.exe",
+    "conemu64.exe",
+    "cmder.exe",
+)
 
 
 def is_running_in_vscode() -> bool:
@@ -68,6 +82,25 @@ def is_running_in_vscode() -> bool:
     if not any(os.environ.get(key) for key in ("VSCODE_PID", "VSCODE_IPC_HOOK_CLI")):
         return False
     return bool(_vscode_process_ids())
+
+
+def is_running_in_terminal() -> bool:
+    """判断当前脚本是否运行在可见终端窗口中（VSCode / Windows Terminal / cmd / PowerShell 等）。"""
+    if sys.platform != "win32":
+        return False
+    if is_running_in_vscode():
+        return True
+
+    processes = _snapshot_processes()
+    ancestors = _ancestor_process_ids(processes)
+    if any(
+        processes.get(pid, (0, ""))[1].lower() in _TERMINAL_PROCESS_NAMES
+        for pid in ancestors
+    ):
+        return True
+    # 经典 conhost（cmd / PowerShell 窗口）：进程祖先链里可能没有终端宿主，
+    # 但 GetConsoleWindow 能拿到可见的控制台窗口
+    return _get_console_window() is not None
 
 
 def _snapshot_processes() -> Dict[int, Tuple[int, str]]:
@@ -152,18 +185,48 @@ def _vscode_process_ids() -> List[int]:
     return candidates
 
 
-def _find_vscode_window() -> Optional[int]:
-    """
-    查找 VSCode 主窗口的句柄（HWND）
+def _ancestor_process_ids(processes: Dict[int, Tuple[int, str]]) -> List[int]:
+    """返回当前进程的祖先进程 pid 列表（由近到远）。"""
+    ancestors: List[int] = []
+    pid = os.getpid()
+    seen = set()
+    while pid and pid not in seen:
+        seen.add(pid)
+        parent, _name = processes.get(pid, (0, ""))
+        if not parent or parent in seen:
+            break
+        ancestors.append(parent)
+        pid = parent
+    return ancestors
 
-    Returns:
-        窗口句柄，未找到时返回 None
-    """
+
+def _get_console_window() -> Optional[int]:
+    """获取当前进程所属的经典控制台窗口（conhost）。Windows Terminal 下返回隐藏窗口，会被过滤。"""
     if sys.platform != "win32":
         return None
+    try:
+        import ctypes
+        from ctypes import wintypes
 
-    process_ids = _vscode_process_ids()
-    if not process_ids:
+        user32 = ctypes.windll.user32
+        user32.GetConsoleWindow.restype = wintypes.HWND
+        hwnd = user32.GetConsoleWindow()
+        if not hwnd:
+            return None
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        if not user32.IsWindowVisible(hwnd):
+            return None
+        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        if user32.GetWindowTextLengthW(hwnd) == 0:
+            return None
+        return int(hwnd)
+    except Exception:
+        return None
+
+
+def _find_window_for_pids(process_ids: List[int]) -> Optional[int]:
+    """查找属于指定进程集合的第一个可见且有标题的顶层窗口。"""
+    if sys.platform != "win32" or not process_ids:
         return None
 
     import ctypes
@@ -177,11 +240,12 @@ def _find_vscode_window() -> Optional[int]:
 
     enum_window_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     found: List[int] = []
+    pid_set = set(process_ids)
 
     def _on_window(hwnd, _lparam):
         pid = wintypes.DWORD(0)
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if pid.value in process_ids and user32.IsWindowVisible(hwnd):
+        if pid.value in pid_set and user32.IsWindowVisible(hwnd):
             if user32.GetWindowTextLengthW(hwnd) > 0:
                 found.append(hwnd)
                 return False  # 找到主窗口，停止枚举
@@ -190,6 +254,53 @@ def _find_vscode_window() -> Optional[int]:
     callback = enum_window_proc(_on_window)
     user32.EnumWindows(callback, 0)
     return found[0] if found else None
+
+
+def _find_vscode_window() -> Optional[int]:
+    """
+    查找 VSCode 主窗口的句柄（HWND）
+
+    Returns:
+        窗口句柄，未找到时返回 None
+    """
+    if sys.platform != "win32":
+        return None
+    return _find_window_for_pids(_vscode_process_ids())
+
+
+def _find_terminal_window() -> Optional[int]:
+    """
+    查找当前终端对应的任务栏窗口（HWND）。
+
+    支持 VSCode 集成终端、Windows Terminal、经典 conhost（cmd / PowerShell）等。
+    """
+    if sys.platform != "win32":
+        return None
+
+    if is_running_in_vscode():
+        hwnd = _find_vscode_window()
+        if hwnd:
+            return hwnd
+
+    processes = _snapshot_processes()
+    ancestors = _ancestor_process_ids(processes)
+
+    # 1. 祖先链中的终端宿主（Windows Terminal、mintty、ConEmu 等；cmd/powershell 自身可能无窗口）
+    terminal_pids = [
+        pid for pid in ancestors
+        if processes.get(pid, (0, ""))[1].lower() in _TERMINAL_PROCESS_NAMES
+    ]
+    hwnd = _find_window_for_pids(terminal_pids)
+    if hwnd:
+        return hwnd
+
+    # 2. 经典 conhost 控制台窗口（窗口属于 conhost，不在祖先链中）
+    hwnd = _get_console_window()
+    if hwnd:
+        return hwnd
+
+    # 3. 兜底：任一拥有可见主窗口的祖先进程
+    return _find_window_for_pids(ancestors)
 
 
 def _flash_window(hwnd: int, flags: int, count: int = 0, timeout_ms: int = 0) -> bool:
@@ -454,7 +565,7 @@ def _create_number_icon(text: str, size: int) -> Optional[int]:
 
 
 class _VSCodeTaskbarIndicator:
-    """在 VSCode 中运行期间让任务栏图标显示进行中动画，任务结束后恢复正常。"""
+    """在终端（VSCode / Windows Terminal / cmd / PowerShell）中运行期间让任务栏图标显示进行中动画，任务结束后恢复正常。"""
 
     def __init__(self) -> None:
         self._hwnd: Optional[int] = None
@@ -464,18 +575,18 @@ class _VSCodeTaskbarIndicator:
         self._active = False
 
     def start(self) -> bool:
-        """开始提示；不在 VSCode 中或未找到窗口时静默跳过。"""
-        if self._active or not is_running_in_vscode():
+        """开始提示；不在终端中运行或未找到窗口时静默跳过。"""
+        if self._active or not is_running_in_terminal():
             return False
 
-        hwnd = _find_vscode_window()
+        hwnd = _find_terminal_window()
         if not hwnd:
             return False
 
         taskbar = _create_taskbar_list()
         if taskbar is not None and _set_taskbar_progress(taskbar, hwnd, _TBPF_INDETERMINATE):
             self._taskbar = taskbar
-            print("检测到在 VSCode 中运行，任务栏图标显示进行中动画（任务结束后恢复）")
+            print("检测到在终端中运行，任务栏图标显示进行中动画（任务结束后恢复）")
         else:
             if taskbar is not None:
                 _com_release(taskbar)
@@ -483,7 +594,7 @@ class _VSCodeTaskbarIndicator:
             if not _flash_window(hwnd, _FLASHW_ALL | _FLASHW_TIMERNOFG):
                 return False
             self._flashing = True
-            print("检测到在 VSCode 中运行，已设置任务栏闪烁提示（切到其他窗口时可见）")
+            print("检测到在终端中运行，已设置任务栏闪烁提示（切到其他窗口时可见）")
 
         self._hwnd = hwnd
         self._active = True
@@ -527,4 +638,8 @@ class _VSCodeTaskbarIndicator:
 
         self._active = False
         self._hwnd = None
-        print("任务结束，已恢复 VSCode 任务栏状态")
+        print("任务结束，已恢复任务栏状态")
+
+
+# 语义更清晰的别名（旧名称保留以兼容已有调用）
+_TerminalTaskbarIndicator = _VSCodeTaskbarIndicator
